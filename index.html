@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KosárKontroll</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f7f3;--card:#fff;--ink:#10261d;--mut:#5c6b63;--line:#dde3dc;--g:#10503a;--soft:#dfece2;--on:#fff;--num:#10503a;--red:#a32d20}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1a15;--card:#17251e;--ink:#e8f0ea;--mut:#9db0a4;--line:#2b3d33;--g:#2f7d5c;--soft:#1f3a2c;--num:#8fd6ae;--red:#ff9b8e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}
+h1{font-size:1.5rem;margin:0}h2{font-size:1rem;background:var(--soft);padding:8px 12px;border-radius:8px;margin:20px 0 0}
+input,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;min-width:0}
+button{cursor:pointer}.main{background:var(--g);color:var(--on);border:0;font-weight:600}
+.row{display:flex;gap:8px;align-items:center}.between{justify-content:space-between}
+#sum{display:grid;grid-template-columns:repeat(3,1fr);margin:12px 0;background:var(--card);border:1px solid var(--line);border-radius:12px}
+#sum div{padding:10px}#sum small{display:block;color:var(--mut)}#sum b{color:var(--num);font-size:1.1rem}
+#add{display:grid;grid-template-columns:1fr 1fr;gap:8px}#add .wide{grid-column:1/-1}
+li{display:flex;gap:10px;align-items:center;padding:8px 4px;border-bottom:1px solid var(--line)}ul{list-style:none;margin:0;padding:0}
+li span{flex:1}li small{display:block;color:var(--mut)}li input{width:22px;height:22px;accent-color:var(--g)}
+.done span{text-decoration:line-through;color:var(--mut)}
+#msg{color:var(--red)}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<div class="row between"><h1>KosárKontroll</h1><button id="out" hidden>Kilépés</button></div>
+<p id="msg" role="alert"></p>
+
+<form id="login" hidden>
+  <p><input id="email" type="email" placeholder="E-mail-cím" autocomplete="username" required style="width:100%"></p>
+  <p><input id="pw" type="password" placeholder="Jelszó" autocomplete="current-password" required style="width:100%"></p>
+  <button class="main" style="width:100%">Belépés</button>
+</form>
+
+<div id="app" hidden>
+  <div class="row between" style="margin-top:12px">
+    <button id="prev" aria-label="Előző hét">‹</button><b id="week"></b><button id="next" aria-label="Következő hét">›</button>
+  </div>
+  <div id="sum">
+    <div><small>Heti keret</small><b id="budget"></b><br><button id="edit">Módosítás</button></div>
+    <div><small>Tervezett</small><b id="plan"></b></div>
+    <div><small>Szabad keret</small><b id="free"></b></div>
+  </div>
+  <form id="add">
+    <input class="wide" id="name" placeholder="Termék neve" required>
+    <input id="qty" type="number" min="0.1" step="any" value="1" aria-label="Mennyiség" required>
+    <select id="unit" aria-label="Egység"><option>db</option><option>kg</option><option>g</option><option>l</option><option>csomag</option></select>
+    <select id="cat" aria-label="Kategória"><option>Zöldség, gyümölcs</option><option>Tejtermék, tojás</option><option>Hús, felvágott</option><option>Pékáru</option><option>Alapélelmiszer</option><option>Háztartás</option><option>Egyéb</option></select>
+    <input id="price" type="number" min="0" placeholder="Várható ár összesen (Ft)">
+    <button class="main wide">Hozzáadás a listához</button>
+  </form>
+  <div id="list"></div>
+</div>
+</main>
+
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
+import {initializeFirestore,persistentLocalCache,collection,doc,addDoc,setDoc,updateDoc,deleteDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-firestore.js";
+
+const app=initializeApp({
+  apiKey:"AIzaSyBEZlrG1KAAzEmZyni62Afdgaz0Esw4r9Q",
+  authDomain:"kosarkontroll.firebaseapp.com",
+  projectId:"kosarkontroll",
+  storageBucket:"kosarkontroll.firebasestorage.app",
+  messagingSenderId:"751344243570",
+  appId:"1:751344243570:web:68b200bd6c7af54bec83eb"
+});
+const auth=getAuth(app), db=initializeFirestore(app,{localCache:persistentLocalCache()});
+const $=id=>document.getElementById(id);
+const ft=n=>Math.round(n).toLocaleString("hu-HU")+" Ft";
+const fail=()=>$("msg").textContent="A művelet nem sikerült. Ellenőrizd az internetkapcsolatot és a Firestore-szabályokat.";
+
+let monday=new Date(); monday.setHours(12,0,0,0);
+monday.setDate(monday.getDate()-(monday.getDay()+6)%7);
+let stop=[], budget=45000, items=[];
+const key=()=>[monday.getFullYear(),monday.getMonth()+1,monday.getDate()].map(n=>String(n).padStart(2,"0")).join("-");
+const weekDoc=()=>doc(db,"weeks",key());
+const itemCol=()=>collection(db,"weeks",key(),"items");
+const unsubscribe=()=>{stop.forEach(f=>f());stop=[]};
+
+function watch(){
+  unsubscribe(); items=[]; budget=45000;
+  const end=new Date(monday); end.setDate(end.getDate()+6);
+  const f=d=>d.toLocaleDateString("hu-HU",{month:"short",day:"numeric"});
+  $("week").textContent=`${monday.getFullYear()}. ${f(monday)} – ${f(end)}`;
+  render();
+  stop=[
+    onSnapshot(weekDoc(),s=>{budget=s.data()?.budget??45000;render()},fail),
+    onSnapshot(itemCol(),s=>{items=s.docs.map(d=>({id:d.id,...d.data()}));render()},fail)
+  ];
+}
+
+function el(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e}
+
+function render(){
+  const total=items.reduce((a,i)=>a+i.price,0);
+  $("budget").textContent=ft(budget); $("plan").textContent=ft(total);
+  $("free").textContent=ft(budget-total); $("free").style.color=total>budget?"var(--red)":"";
+  const list=$("list"); list.replaceChildren();
+  if(!items.length){list.append(el("p","Erre a hétre még üres a lista. Add hozzá az első terméket."));return}
+  for(const cat of new Set(items.map(i=>i.cat).sort())){
+    const ul=el("ul");
+    for(const i of items.filter(i=>i.cat===cat).sort((a,b)=>a.name.localeCompare(b.name,"hu"))){
+      const li=el("li"), box=el("input"), span=el("span",i.name), del=el("button","Törlés"), ref=doc(itemCol(),i.id);
+      box.type="checkbox"; box.checked=i.done; box.setAttribute("aria-label",i.name+" a kosárban");
+      box.onchange=()=>updateDoc(ref,{done:box.checked}).catch(fail);
+      del.onclick=()=>{if(confirm(`Törlöd ezt: ${i.name}?`))deleteDoc(ref).catch(fail)};
+      span.append(el("small",`${i.qty.toLocaleString("hu-HU")} ${i.unit}, ${ft(i.price)}`));
+      if(i.done)li.className="done";
+      li.append(box,span,del); ul.append(li);
+    }
+    list.append(el("h2",cat),ul);
+  }
+}
+
+$("add").onsubmit=e=>{
+  e.preventDefault();
+  const name=$("name").value.trim(); if(!name)return;
+  addDoc(itemCol(),{name,qty:+$("qty").value,unit:$("unit").value,cat:$("cat").value,price:+$("price").value,done:false,by:auth.currentUser.uid}).catch(fail);
+  $("name").value=$("price").value=""; $("qty").value=1; $("name").focus();
+};
+$("edit").onclick=()=>{
+  const v=prompt("Heti keret forintban:",budget);
+  if(v===null)return;
+  const n=Number(v.replace(/\s/g,""));
+  if(v.trim()&&n>=0)setDoc(weekDoc(),{budget:n},{merge:true}).catch(fail);
+};
+for(const [id,days] of [["prev",-7],["next",7]])
+  $(id).onclick=()=>{monday.setDate(monday.getDate()+days);watch()};
+
+$("login").onsubmit=e=>{
+  e.preventDefault(); $("msg").textContent="";
+  signInWithEmailAndPassword(auth,$("email").value,$("pw").value)
+    .catch(()=>$("msg").textContent="Nem sikerült belépni. Ellenőrizd az e-mail-címet és a jelszót.");
+};
+$("out").onclick=()=>signOut(auth);
+onAuthStateChanged(auth,user=>{
+  $("login").hidden=!!user; $("app").hidden=$("out").hidden=!user;
+  $("msg").textContent=""; $("pw").value="";
+  user?watch():unsubscribe();
+});
+</script>
+</body>
+</html>
