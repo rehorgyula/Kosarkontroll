@@ -21,6 +21,11 @@ li{display:flex;gap:10px;align-items:center;padding:8px 4px;border-bottom:1px so
 li span{flex:1}li small{display:block;color:var(--mut)}li input{width:22px;height:22px;accent-color:var(--g)}
 .done span{text-decoration:line-through;color:var(--mut)}
 .wide2{width:100%;margin-top:10px}li .paid{width:100px;height:auto}
+#tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+#tabs [aria-pressed=true]{background:var(--g);color:var(--on);border-color:var(--g);font-weight:600}
+.shopping{--bg:#dcebe1}.shopping #list li{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-top:8px;padding:10px}
+.shopping #add{margin-top:20px;padding:12px;background:var(--card);border:2px dashed var(--g);border-radius:12px}
+@media(prefers-color-scheme:dark){.shopping{--bg:#0a2a1b}}
 #msg{color:var(--red)}[hidden]{display:none!important}
 </style>
 </head>
@@ -39,25 +44,28 @@ li span{flex:1}li small{display:block;color:var(--mut)}li input{width:22px;heigh
   <div class="row between" style="margin-top:12px">
     <button id="prev" aria-label="Előző hét">‹</button><b id="week"></b><button id="next" aria-label="Következő hét">›</button>
   </div>
+  <div id="tabs"><button id="tabList">Lista</button><button id="start">Vásárlás</button></div>
+  <h2 id="title"></h2>
   <div id="sum">
-    <div><small>Heti keret</small><b id="budget"></b><br><button id="edit">Módosítás</button></div>
+    <div><small>Heti keret</small><b id="budget"></b><br><button id="edit" type="button">Módosítás</button></div>
     <div><small id="planL">Tervezett</small><b id="plan"></b></div>
     <div><small>Szabad keret</small><b id="free"></b></div>
   </div>
+  <form id="bform" class="row" hidden><input id="bval" type="number" min="0" inputmode="numeric" aria-label="Heti keret forintban" style="flex:1" required><button class="main">Keret mentése</button></form>
   <p id="spent"></p>
-  <button id="start" class="main wide2">Vásárlás indítása</button>
   <div id="shop" hidden>
     <div class="row"><select id="store" aria-label="Bolt" style="flex:1"></select>
     <select id="pay" aria-label="Fizetés"><option>Bankkártya</option><option>Készpénz</option></select></div>
     <p>Pipáld ki, ami a kosárba került, és írd be a tételért fizetendő teljes árat.</p>
   </div>
   <form id="add">
+    <b class="wide" id="addTitle"></b>
     <input class="wide" id="name" placeholder="Termék neve" required>
     <input id="qty" type="number" min="0.1" step="any" value="1" aria-label="Mennyiség" required>
     <select id="unit" aria-label="Egység"><option>db</option><option>kg</option><option>g</option><option>l</option><option>csomag</option></select>
     <select id="cat" aria-label="Kategória"><option>Zöldség, gyümölcs</option><option>Tejtermék, tojás</option><option>Hús, felvágott</option><option>Pékáru</option><option>Alapélelmiszer</option><option>Háztartás</option><option>Egyéb</option></select>
     <input id="price" type="number" min="0" placeholder="Várható ár összesen (Ft)">
-    <button class="main wide">Hozzáadás a listához</button>
+    <button class="main wide" id="addBtn"></button>
   </form>
   <div id="list"></div>
   <button id="close" class="main wide2" hidden>Vásárlás lezárása</button>
@@ -96,7 +104,7 @@ const itemCol=()=>collection(db,"weeks",key(),"items");
 const unsubscribe=()=>{stop.forEach(f=>f());stop=[]};
 
 function watch(){
-  unsubscribe(); items=[]; buys=[]; budget=45000; shop=false; shape="";
+  unsubscribe(); items=[]; buys=[]; budget=45000; shop=false; shape=""; $("bform").hidden=true;
   const end=new Date(monday); end.setDate(end.getDate()+6);
   const f=d=>d.toLocaleDateString("hu-HU",{month:"short",day:"numeric"});
   $("week").textContent=`${monday.getFullYear()}. ${f(monday)} – ${f(end)}`;
@@ -127,7 +135,15 @@ function render(){
   $("free").textContent=ft(free); $("free").style.color=free<0?"var(--red)":"";
   $("spent").textContent="Ezen a héten eddig elköltve: "+ft(spent);
   $("shop").hidden=$("close").hidden=!shop; $("add").hidden=false;
-  $("start").textContent=shop?"Vissza a listához":"Vásárlás indítása";
+  document.body.classList.toggle("shopping",shop);
+  $("tabList").setAttribute("aria-pressed",!shop); $("start").setAttribute("aria-pressed",shop);
+  $("title").textContent=shop?"Vásárlás a boltban":"Bevásárlólista";
+  $("addTitle").textContent=shop?"Nincs a listán? Tedd a kosárba":"Új termék a listára";
+  $("addBtn").textContent=shop?"Kosárba teszem":"Hozzáadás a listához";
+  $("price").placeholder=shop?"Fizetett ár összesen (Ft)":"Várható ár összesen (Ft)";
+  $("price").required=shop;
+  $("history").hidden=!shop;
+  if(shop)$("close").before($("add")); else $("list").before($("add"));
   history();
   // Csak akkor építjük újra a listát, ha változott a szerkezete, így gépelés közben nem tűnik el a mező.
   const next=JSON.stringify([shop,open.map(i=>[i.id,i.name,i.cat,i.qty,i.unit,i.price])]);
@@ -150,7 +166,7 @@ function build(open){
       li.dataset.id=i.id;
       box.type="checkbox"; box.setAttribute("aria-label",i.name+" a kosárban");
       box.onchange=()=>updateDoc(ref,{done:box.checked}).catch(fail);
-      span.append(el("small",`${i.qty.toLocaleString("hu-HU")} ${i.unit}, várhatóan ${ft(i.price)}`));
+      span.append(el("small",`${i.qty.toLocaleString("hu-HU")} ${i.unit}, ${i.extra?"listán kívüli":"várhatóan "+ft(i.price)}`));
       li.append(box,span);
       if(shop){
         const p=el("input"); p.className="paid"; p.type="number"; p.min=0; p.inputMode="numeric";
@@ -186,7 +202,8 @@ function history(){
   h.append(el("h2","A hét vásárlásai"),ul);
 }
 
-$("start").onclick=()=>{shop=!shop;render()};
+$("start").onclick=()=>{shop=true;render()};
+$("tabList").onclick=()=>{shop=false;render()};
 $("store").onchange=()=>{
   if($("store").value!=="+")return;
   const n=prompt("Az új bolt neve:")?.trim();
@@ -212,14 +229,14 @@ $("close").onclick=()=>{
 $("add").onsubmit=e=>{
   e.preventDefault();
   const name=$("name").value.trim(); if(!name)return;
-  addDoc(itemCol(),{name,qty:+$("qty").value,unit:$("unit").value,cat:$("cat").value,price:+$("price").value,done:false,by:auth.currentUser.uid}).catch(fail);
+  addDoc(itemCol(),{name,qty:+$("qty").value,unit:$("unit").value,cat:$("cat").value,price:+$("price").value,done:shop,...(shop?{paid:+$("price").value,extra:true}:{}),by:auth.currentUser.uid}).catch(fail);
   $("name").value=$("price").value=""; $("qty").value=1; $("name").focus();
 };
-$("edit").onclick=()=>{
-  const v=prompt("Heti keret forintban:",budget);
-  if(v===null)return;
-  const n=Number(v.replace(/\s/g,""));
-  if(v.trim()&&n>=0)setDoc(weekDoc(),{budget:n},{merge:true}).catch(fail);
+$("edit").onclick=()=>{$("bform").hidden=!$("bform").hidden;$("bval").value=budget};
+$("bform").onsubmit=e=>{
+  e.preventDefault();
+  setDoc(weekDoc(),{budget:+$("bval").value},{merge:true}).catch(fail);
+  $("bform").hidden=true;
 };
 for(const [id,days] of [["prev",-7],["next",7]])
   $(id).onclick=()=>{monday.setDate(monday.getDate()+days);watch()};
