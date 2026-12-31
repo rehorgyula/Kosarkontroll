@@ -28,6 +28,7 @@ li span{flex:1}li small{display:block;color:var(--mut)}li input{width:22px;heigh
 h3{margin:24px 0 0;border-bottom:3px solid var(--g);font-size:1.2rem}h3+h2{margin-top:8px}
 h1{color:var(--num)}body:not(.statsmode) #stats{display:none}.statsmode #app>:not(#tabs):not(#stats){display:none!important}
 #stats select{width:100%;margin-top:12px}.bar{display:block;height:6px;background:var(--g);border-radius:3px;margin-top:4px}
+body:not(.shopping) #nav{display:none}#when{margin-top:16px}#when input[type=checkbox]{width:22px;height:22px;vertical-align:middle;accent-color:var(--g)}
 #msg{color:var(--red)}[hidden]{display:none!important}
 </style>
 </head>
@@ -43,7 +44,7 @@ h1{color:var(--num)}body:not(.statsmode) #stats{display:none}.statsmode #app>:no
 </form>
 
 <div id="app" hidden>
-  <div class="row between" style="margin-top:12px">
+  <div id="nav" class="row between" style="margin-top:12px">
     <button id="prev" aria-label="Előző hét">‹</button><b id="week"></b><button id="next" aria-label="Következő hét">›</button>
   </div>
   <div id="tabs"><button id="tabList">Lista</button><button id="start">Vásárlás</button><button id="tabStats">Statisztika</button></div>
@@ -76,6 +77,7 @@ h1{color:var(--num)}body:not(.statsmode) #stats{display:none}.statsmode #app>:no
     <button class="main wide" id="addBtn"></button>
   </form>
   <div id="list"></div>
+  <div id="when" hidden><label><input type="checkbox" id="other"> Nem a mai nap</label> <input type="date" id="date" aria-label="Vásárlás napja" hidden></div>
   <button id="close" class="main wide2" hidden>Vásárlás lezárása</button>
   <div id="history"></div>
 </div>
@@ -84,7 +86,7 @@ h1{color:var(--num)}body:not(.statsmode) #stats{display:none}.statsmode #app>:no
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
-import {initializeFirestore,persistentLocalCache,collection,doc,addDoc,setDoc,collectionGroup,updateDoc,deleteDoc,onSnapshot,writeBatch,arrayUnion} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-firestore.js";
+import {initializeFirestore,persistentLocalCache,collection,doc,addDoc,setDoc,getDocs,collectionGroup,updateDoc,deleteDoc,onSnapshot,writeBatch,arrayUnion} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-firestore.js";
 
 const app=initializeApp({
   apiKey:"AIzaSyBEZlrG1KAAzEmZyni62Afdgaz0Esw4r9Q",
@@ -99,11 +101,12 @@ const $=id=>document.getElementById(id);
 const ft=n=>Math.round(n).toLocaleString("hu-HU")+" Ft";
 const fail=()=>$("msg").textContent="A művelet nem sikerült. Ellenőrizd az internetkapcsolatot és a Firestore-szabályokat.";
 
-let monday=new Date(); monday.setHours(12,0,0,0);
-monday.setDate(monday.getDate()-(monday.getDay()+6)%7);
+const mondayOf=d=>new Date(d.getFullYear(),d.getMonth(),d.getDate()-(d.getDay()+6)%7,12);
+const keyOf=d=>{const m=mondayOf(d);return [m.getFullYear(),m.getMonth()+1,m.getDate()].map(n=>String(n).padStart(2,"0")).join("-")};
+let monday=mondayOf(new Date());
 let stop=[], budget=45000, items=[], buys=[], custom=[], shop=false, shape="";
 const STORES=["Lidl","Aldi","Tesco","Auchan","Korpusz","Erősék","DM","Rossmann","Pepco","KIK","Sinsay","Hobbybolt","Állatos","IKEA","JYSK"];
-const buyCol=()=>collection(db,"weeks",key(),"purchases");
+const buyCol=d=>collection(db,"weeks",keyOf(d),"purchases");
 const storesDoc=()=>doc(db,"settings","stores");
 const cost=i=>i.paid??i.price;
 const GROUPS={
@@ -118,20 +121,26 @@ for(const [g,cats] of Object.entries(GROUPS)){
   const o=document.createElement("optgroup"); o.label=g;
   o.append(...cats.map(c=>new Option(c,c))); $("cat").append(o);
 }
-const key=()=>[monday.getFullYear(),monday.getMonth()+1,monday.getDate()].map(n=>String(n).padStart(2,"0")).join("-");
+const key=()=>keyOf(monday);
 const weekDoc=()=>doc(db,"weeks",key());
-const itemCol=()=>collection(db,"weeks",key(),"items");
+const itemCol=()=>collection(db,"items");
+// Egyszeri átköltöztetés: a korábbi heti listák meg nem vett tételei a közös listára kerülnek.
+async function migrate(){
+  for(const d of (await getDocs(collectionGroup(db,"items"))).docs){
+    if(!d.ref.path.startsWith("weeks/")||d.data().bought)continue;
+    const w=writeBatch(db); w.set(doc(itemCol(),d.id),d.data()); w.delete(d.ref); await w.commit();
+  }
+}
 const unsubscribe=()=>{stop.forEach(f=>f());stop=[]};
 
 function watch(){
-  unsubscribe(); items=[]; buys=[]; budget=45000; shop=false; shape=""; $("bform").hidden=true;
+  unsubscribe(); items=[]; budget=45000; shape=""; $("bform").hidden=true;
   const end=new Date(monday); end.setDate(end.getDate()+6);
   const f=d=>d.toLocaleDateString("hu-HU",{month:"short",day:"numeric"});
   $("week").textContent=`${monday.getFullYear()}. ${f(monday)} – ${f(end)}`;
   render();
   stop=[
     onSnapshot(weekDoc(),s=>{budget=s.data()?.budget??45000;render()},fail),
-    onSnapshot(buyCol(),s=>{buys=s.docs.map(d=>({id:d.id,...d.data()}));render()},fail),
     onSnapshot(storesDoc(),s=>{custom=s.data()?.list??[];stores()},fail),
     onSnapshot(itemCol(),s=>{items=s.docs.map(d=>({id:d.id,...d.data()}));render()},fail)
   ];
@@ -147,6 +156,7 @@ function stores(pick=$("store").value){
 
 function render(){
   const open=items.filter(i=>!i.bought);
+  buys=all.filter(p=>keyOf(new Date(p.at))===key());
   const spent=buys.reduce((a,p)=>a+p.total,0);
   const sum=shop?open.filter(i=>i.done).reduce((a,i)=>a+cost(i),0):open.reduce((a,i)=>a+i.price,0);
   const free=budget-spent-sum;
@@ -154,7 +164,7 @@ function render(){
   $("planL").textContent=shop?"Kosár":"Tervezett";
   $("free").textContent=ft(free); $("free").style.color=free<0?"var(--red)":"";
   $("spent").textContent="Ezen a héten eddig elköltve: "+ft(spent);
-  $("shop").hidden=$("close").hidden=!shop; $("add").hidden=false;
+  $("shop").hidden=$("close").hidden=$("when").hidden=!shop; $("add").hidden=false;
   document.body.classList.toggle("shopping",shop);
   $("tabList").setAttribute("aria-pressed",!shop); $("start").setAttribute("aria-pressed",shop);
   $("title").textContent=shop?"Vásárlás a boltban":"Bevásárlólista";
@@ -163,7 +173,7 @@ function render(){
   $("price").placeholder=shop?"Fizetett ár összesen (Ft)":"Várható ár összesen (Ft)";
   $("price").required=shop;
   $("history").hidden=!shop;
-  if(shop)$("close").before($("add")); else $("list").before($("add"));
+  if(shop)$("when").before($("add")); else $("list").before($("add"));
   history();
   // Csak akkor építjük újra a listát, ha változott a szerkezete, így gépelés közben nem tűnik el a mező.
   const next=JSON.stringify([shop,open.map(i=>[i.id,i.name,i.cat,i.qty,i.unit,i.price])]);
@@ -178,7 +188,7 @@ function render(){
 
 function build(open){
   const list=$("list"); list.replaceChildren();
-  if(!open.length){list.append(el("p","Nincs megvásárolandó termék ezen a héten."));return}
+  if(!open.length){list.append(el("p","Üres a lista."));return}
   let group="";
   for(const cat of [...new Set(open.map(i=>i.cat))].sort((a,b)=>CATS.indexOf(a)-CATS.indexOf(b))){
     const ul=el("ul");
@@ -217,7 +227,7 @@ function history(){
       if(!confirm(`Visszavonod ezt a vásárlást: ${p.store}, ${ft(p.total)}?`))return;
       const w=writeBatch(db);
       p.items.forEach(x=>w.set(doc(itemCol(),x.id),{name:x.name,cat:x.cat,qty:x.qty,unit:x.unit,price:x.price,paid:x.paid,done:true,bought:false},{merge:true}));
-      w.delete(doc(buyCol(),p.id)); w.commit().catch(fail);
+      w.delete(p.ref); w.commit().catch(fail);
     };
     li.append(span,undo); ul.append(li);
   }
@@ -264,14 +274,17 @@ function tabs(on){
 $("tabStats").onclick=()=>{
   shop=false; render(); tabs(true);
   $("tabList").setAttribute("aria-pressed",false); stats();
-  stopStats??=onSnapshot(collectionGroup(db,"purchases"),s=>{all=s.docs.map(d=>d.data());stats()},fail);
 };
 $("period").onchange=()=>{offset=0;stats()};
 $("by").onchange=stats;
 $("sprev").onclick=()=>{offset--;stats()};
 $("snext").onclick=()=>{offset++;stats()};
 $("start").onclick=()=>{tabs(false);shop=true;render()};
-$("tabList").onclick=()=>{tabs(false);shop=false;render()};
+$("tabList").onclick=()=>{
+  tabs(false); shop=false;
+  if(key()!==keyOf(new Date())){monday=mondayOf(new Date());watch()}else render();
+};
+$("other").onchange=()=>{$("date").hidden=!$("other").checked;$("date").max=new Date().toLocaleDateString("sv-SE")};
 $("store").onchange=()=>{
   if($("store").value!=="+")return;
   const n=prompt("Az új bolt neve:")?.trim();
@@ -284,13 +297,20 @@ $("close").onclick=()=>{
   const store=$("store").value, cart=items.filter(i=>i.done&&!i.bought);
   if(!store){alert("Először válaszd ki a boltot.");return}
   if(!cart.length){alert("Még semmit nem pipáltál ki.");return}
+  const today=new Date();
+  let day=today;
+  if($("other").checked){
+    if(!$("date").value){alert("Add meg a vásárlás napját.");return}
+    day=new Date($("date").value+"T12:00");
+    if(day>today&&day.toDateString()!==today.toDateString()){alert("Jövőbeli dátum nem adható meg.");return}
+  }
   const total=cart.reduce((a,i)=>a+cost(i),0), guess=cart.filter(i=>i.paid==null).length;
-  if(!confirm(`${store}: ${cart.length} tétel, ${ft(total)}.${guess?` ${guess} tételnél a várható árral számolunk.`:""} Lezárod?`))return;
+  if(!confirm(`${store}, ${day.toLocaleDateString("hu-HU")}: ${cart.length} tétel, ${ft(total)}.${guess?` ${guess} tételnél a várható árral számolunk.`:""} Lezárod?`))return;
   const w=writeBatch(db);
-  w.set(doc(buyCol()),{store,pay:$("pay").value,at:Date.now(),total,by:auth.currentUser.uid,
+  w.set(doc(buyCol(day)),{store,pay:$("pay").value,at:day.getTime(),total,by:auth.currentUser.uid,
     items:cart.map(i=>({id:i.id,name:i.name,cat:i.cat,qty:i.qty,unit:i.unit,price:i.price,paid:cost(i)}))});
   cart.forEach(i=>w.update(doc(itemCol(),i.id),{bought:true,paid:cost(i)}));
-  shop=false; $("store").value="";
+  shop=false; $("store").value=""; $("other").checked=false; $("date").hidden=true; $("date").value="";
   w.commit().catch(fail);
 };
 
@@ -319,7 +339,10 @@ onAuthStateChanged(auth,user=>{
   $("login").hidden=!!user; $("app").hidden=$("out").hidden=!user;
   $("msg").textContent=""; $("pw").value="";
   tabs(false);
-  if(user)watch(); else{unsubscribe(); stopStats?.(); stopStats=undefined; all=[]}
+  if(user){
+    watch(); migrate().catch(fail);
+    stopStats??=onSnapshot(collectionGroup(db,"purchases"),s=>{all=s.docs.map(d=>({ref:d.ref,...d.data()}));render();stats()},fail);
+  } else{unsubscribe(); stopStats?.(); stopStats=undefined; all=[]}
 });
 </script>
 </body>
