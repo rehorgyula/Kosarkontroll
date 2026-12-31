@@ -26,6 +26,7 @@ li span{flex:1}li small{display:block;color:var(--mut)}li input{width:22px;heigh
 .shopping{--bg:#dcebe1}.shopping #list li{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-top:8px;padding:10px}
 .shopping #add{margin-top:20px;padding:12px;background:var(--card);border:2px dashed var(--g);border-radius:12px}
 @media(prefers-color-scheme:dark){.shopping{--bg:#0a2a1b}}
+h3{margin:24px 0 0;border-bottom:3px solid var(--g);font-size:1.2rem}h3+h2{margin-top:8px}
 #msg{color:var(--red)}[hidden]{display:none!important}
 </style>
 </head>
@@ -63,7 +64,7 @@ li span{flex:1}li small{display:block;color:var(--mut)}li input{width:22px;heigh
     <input class="wide" id="name" placeholder="Termék neve" required>
     <input id="qty" type="number" min="0.1" step="any" value="1" aria-label="Mennyiség" required>
     <select id="unit" aria-label="Egység"><option>db</option><option>kg</option><option>g</option><option>l</option><option>csomag</option></select>
-    <select id="cat" aria-label="Kategória"><option>Zöldség, gyümölcs</option><option>Tejtermék, tojás</option><option>Hús, felvágott</option><option>Pékáru</option><option>Alapélelmiszer</option><option>Háztartás</option><option>Egyéb</option></select>
+    <select id="cat" aria-label="Kategória"></select>
     <input id="price" type="number" min="0" placeholder="Várható ár összesen (Ft)">
     <button class="main wide" id="addBtn"></button>
   </form>
@@ -98,6 +99,18 @@ const STORES=["Lidl","Aldi","Tesco","Auchan","Korpusz","Erősék","DM","Rossmann
 const buyCol=()=>collection(db,"weeks",key(),"purchases");
 const storesDoc=()=>doc(db,"settings","stores");
 const cost=i=>i.paid??i.price;
+const GROUPS={
+  "FMCG":["Zöldség, gyümölcs","Tejtermék, tojás","Hús, felvágott","Pékáru","Friss áru","Száraz áru","Alapélelmiszer","Édesség","Ital"],
+  "Vegyi áru":["Kozmetikum","Tisztítószerek","Papír és higiéniai termékek"],
+  "Háztartási":["Háztartás","Állateledel"],
+  "Non-Food":["Ruházat","Elektronika","Szabadidő","Játék","Egyéb"]
+};
+const CATS=Object.values(GROUPS).flat();
+const groupOf=c=>Object.keys(GROUPS).find(g=>GROUPS[g].includes(c))??"Non-Food";
+for(const [g,cats] of Object.entries(GROUPS)){
+  const o=document.createElement("optgroup"); o.label=g;
+  o.append(...cats.map(c=>new Option(c,c))); $("cat").append(o);
+}
 const key=()=>[monday.getFullYear(),monday.getMonth()+1,monday.getDate()].map(n=>String(n).padStart(2,"0")).join("-");
 const weekDoc=()=>doc(db,"weeks",key());
 const itemCol=()=>collection(db,"weeks",key(),"items");
@@ -159,7 +172,8 @@ function render(){
 function build(open){
   const list=$("list"); list.replaceChildren();
   if(!open.length){list.append(el("p","Nincs megvásárolandó termék ezen a héten."));return}
-  for(const cat of new Set(open.map(i=>i.cat).sort())){
+  let group="";
+  for(const cat of [...new Set(open.map(i=>i.cat))].sort((a,b)=>CATS.indexOf(a)-CATS.indexOf(b))){
     const ul=el("ul");
     for(const i of open.filter(i=>i.cat===cat).sort((a,b)=>a.name.localeCompare(b.name,"hu"))){
       const li=el("li"), box=el("input"), span=el("span",i.name), ref=doc(itemCol(),i.id);
@@ -180,6 +194,7 @@ function build(open){
       }
       ul.append(li);
     }
+    if(groupOf(cat)!==group){group=groupOf(cat); list.append(el("h3",group))}
     list.append(el("h2",cat),ul);
   }
 }
