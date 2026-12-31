@@ -2,11 +2,11 @@
 <html lang="hu">
 <head>
 <meta charset="utf-8">
+<meta name="theme-color" content="#1e1f24">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KosárKontroll</title>
 <style>
-:root{color-scheme:light dark;--bg:#f6f7f3;--card:#fff;--ink:#10261d;--mut:#5c6b63;--line:#dde3dc;--g:#10503a;--soft:#dfece2;--on:#fff;--num:#10503a;--red:#a32d20}
-@media(prefers-color-scheme:dark){:root{--bg:#0f1a15;--card:#17251e;--ink:#e8f0ea;--mut:#9db0a4;--line:#2b3d33;--g:#2f7d5c;--soft:#1f3a2c;--num:#8fd6ae;--red:#ff9b8e}}
+:root{color-scheme:dark;--bg:#1e1f24;--card:#2b2d34;--ink:#eeedf3;--mut:#aaa8b8;--line:#42444f;--g:#7650b5;--soft:#3b3152;--on:#fff;--num:#cbb0f7;--red:#ff9b8e}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
 main{max-width:640px;margin:auto;padding:16px}
@@ -21,12 +21,13 @@ li{display:flex;gap:10px;align-items:center;padding:8px 4px;border-bottom:1px so
 li span{flex:1}li small{display:block;color:var(--mut)}li input{width:22px;height:22px;accent-color:var(--g)}
 .done span{text-decoration:line-through;color:var(--mut)}
 .wide2{width:100%;margin-top:10px}li .paid{width:100px;height:auto}
-#tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+#tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
 #tabs [aria-pressed=true]{background:var(--g);color:var(--on);border-color:var(--g);font-weight:600}
-.shopping{--bg:#dcebe1}.shopping #list li{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-top:8px;padding:10px}
+.shopping{--bg:#29213a}.shopping #list li{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-top:8px;padding:10px}
 .shopping #add{margin-top:20px;padding:12px;background:var(--card);border:2px dashed var(--g);border-radius:12px}
-@media(prefers-color-scheme:dark){.shopping{--bg:#0a2a1b}}
 h3{margin:24px 0 0;border-bottom:3px solid var(--g);font-size:1.2rem}h3+h2{margin-top:8px}
+h1{color:var(--num)}body:not(.statsmode) #stats{display:none}.statsmode #app>:not(#tabs):not(#stats){display:none!important}
+#stats select{width:100%;margin-top:12px}.bar{display:block;height:6px;background:var(--g);border-radius:3px;margin-top:4px}
 #msg{color:var(--red)}[hidden]{display:none!important}
 </style>
 </head>
@@ -45,7 +46,13 @@ h3{margin:24px 0 0;border-bottom:3px solid var(--g);font-size:1.2rem}h3+h2{margi
   <div class="row between" style="margin-top:12px">
     <button id="prev" aria-label="Előző hét">‹</button><b id="week"></b><button id="next" aria-label="Következő hét">›</button>
   </div>
-  <div id="tabs"><button id="tabList">Lista</button><button id="start">Vásárlás</button></div>
+  <div id="tabs"><button id="tabList">Lista</button><button id="start">Vásárlás</button><button id="tabStats">Statisztika</button></div>
+  <div id="stats">
+    <select id="period" aria-label="Időszak"><option value="w">Heti</option><option value="m" selected>Havi</option><option value="y">Éves</option></select>
+    <div class="row between" style="margin-top:12px"><button id="sprev" aria-label="Előző időszak">‹</button><b id="slabel"></b><button id="snext" aria-label="Következő időszak">›</button></div>
+    <select id="by" aria-label="Csoportosítás"><option value="product">Termékenként</option><option value="store">Boltonként</option><option value="cat">Kategóriánként</option></select>
+    <p id="stotal"></p><ul id="slist"></ul>
+  </div>
   <h2 id="title"></h2>
   <div id="sum">
     <div><small>Heti keret</small><b id="budget"></b><br><button id="edit" type="button">Módosítás</button></div>
@@ -77,7 +84,7 @@ h3{margin:24px 0 0;border-bottom:3px solid var(--g);font-size:1.2rem}h3+h2{margi
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js";
-import {initializeFirestore,persistentLocalCache,collection,doc,addDoc,setDoc,updateDoc,deleteDoc,onSnapshot,writeBatch,arrayUnion} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-firestore.js";
+import {initializeFirestore,persistentLocalCache,collection,doc,addDoc,setDoc,collectionGroup,updateDoc,deleteDoc,onSnapshot,writeBatch,arrayUnion} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-firestore.js";
 
 const app=initializeApp({
   apiKey:"AIzaSyBEZlrG1KAAzEmZyni62Afdgaz0Esw4r9Q",
@@ -217,8 +224,54 @@ function history(){
   h.append(el("h2","A hét vásárlásai"),ul);
 }
 
-$("start").onclick=()=>{shop=true;render()};
-$("tabList").onclick=()=>{shop=false;render()};
+let all=[], offset=0, stopStats;
+function stats(){
+  const t=$("period").value, now=new Date();
+  let from, to, label;
+  if(t==="w"){
+    from=new Date(now.getFullYear(),now.getMonth(),now.getDate()-(now.getDay()+6)%7+7*offset);
+    to=new Date(from.getFullYear(),from.getMonth(),from.getDate()+7);
+    const f=d=>d.toLocaleDateString("hu-HU");
+    label=`${f(from)} – ${f(new Date(to-1))}`;
+  }else if(t==="m"){
+    from=new Date(now.getFullYear(),now.getMonth()+offset,1);
+    to=new Date(now.getFullYear(),now.getMonth()+offset+1,1);
+    label=from.toLocaleDateString("hu-HU",{year:"numeric",month:"long"});
+  }else{
+    from=new Date(now.getFullYear()+offset,0,1); to=new Date(now.getFullYear()+offset+1,0,1);
+    label=from.getFullYear()+". év";
+  }
+  const buysIn=all.filter(p=>p.at>=from&&p.at<to), total=buysIn.reduce((a,p)=>a+p.total,0), by=$("by").value, map=new Map();
+  for(const p of buysIn) for(const x of p.items){
+    const name=by==="store"?p.store:by==="cat"?x.cat:x.name.trim(), k=name.toLocaleLowerCase("hu");
+    const g=map.get(k)??{name,sum:0,n:0,units:{},visits:new Set()};
+    g.sum+=x.paid; g.n++; g.visits.add(p); g.units[x.unit]=(g.units[x.unit]??0)+x.qty; map.set(k,g);
+  }
+  $("slabel").textContent=label;
+  $("stotal").textContent=buysIn.length?`Összesen ${ft(total)}, ${buysIn.length} vásárlás`:"Ebben az időszakban nincs lezárt vásárlás.";
+  const rows=[...map.values()].sort((a,b)=>b.sum-a.sum), max=rows[0]?.sum||1;
+  $("slist").replaceChildren(...rows.map(g=>{
+    const li=el("li"), span=el("span",g.name), bar=el("i"), units=Object.entries(g.units).map(([u,q])=>`${q.toLocaleString("hu-HU")} ${u}`).join(", ");
+    bar.className="bar"; bar.style.width=g.sum/max*100+"%";
+    span.append(el("small",by==="product"?`${units}, ${g.n} alkalommal`:by==="store"?`${g.visits.size} vásárlás, ${g.n} tétel`:`${g.n} tétel`),bar);
+    li.append(span,el("b",ft(g.sum))); return li;
+  }));
+}
+function tabs(on){
+  document.body.classList.toggle("statsmode",on);
+  $("tabStats").setAttribute("aria-pressed",on);
+}
+$("tabStats").onclick=()=>{
+  shop=false; render(); tabs(true);
+  $("tabList").setAttribute("aria-pressed",false); stats();
+  stopStats??=onSnapshot(collectionGroup(db,"purchases"),s=>{all=s.docs.map(d=>d.data());stats()},fail);
+};
+$("period").onchange=()=>{offset=0;stats()};
+$("by").onchange=stats;
+$("sprev").onclick=()=>{offset--;stats()};
+$("snext").onclick=()=>{offset++;stats()};
+$("start").onclick=()=>{tabs(false);shop=true;render()};
+$("tabList").onclick=()=>{tabs(false);shop=false;render()};
 $("store").onchange=()=>{
   if($("store").value!=="+")return;
   const n=prompt("Az új bolt neve:")?.trim();
@@ -265,7 +318,8 @@ $("out").onclick=()=>signOut(auth);
 onAuthStateChanged(auth,user=>{
   $("login").hidden=!!user; $("app").hidden=$("out").hidden=!user;
   $("msg").textContent=""; $("pw").value="";
-  user?watch():unsubscribe();
+  tabs(false);
+  if(user)watch(); else{unsubscribe(); stopStats?.(); stopStats=undefined; all=[]}
 });
 </script>
 </body>
