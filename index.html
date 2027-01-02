@@ -29,6 +29,8 @@ h3{margin:24px 0 0;border-bottom:3px solid var(--g);font-size:1.2rem}h3+h2{margi
 h1{color:var(--num)}body:not(.statsmode) #stats{display:none}.statsmode #app>:not(#tabs):not(#stats){display:none!important}
 #stats select{width:100%;margin-top:12px}.bar{display:block;height:6px;background:var(--g);border-radius:3px;margin-top:4px}
 body:not(.shopping) #nav{display:none}#when{margin-top:16px}#when input[type=checkbox]{width:22px;height:22px;vertical-align:middle;accent-color:var(--g)}
+#sugg{max-height:220px;overflow:auto}#sugg button{display:block;width:100%;text-align:left}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--g);border-radius:12px;width:min(94vw,420px)}dialog::backdrop{background:#0009}dialog input,dialog select{width:100%;margin-bottom:8px}
 #msg{color:var(--red)}[hidden]{display:none!important}
 </style>
 </head>
@@ -69,11 +71,13 @@ body:not(.shopping) #nav{display:none}#when{margin-top:16px}#when input[type=che
   </div>
   <form id="add">
     <b class="wide" id="addTitle"></b>
-    <input class="wide" id="name" placeholder="Termék neve" required>
+    <input class="wide" id="name" placeholder="Termék neve" autocomplete="off" required>
+    <div class="wide" id="sugg" hidden></div>
     <input id="qty" type="number" min="0.1" step="any" value="1" aria-label="Mennyiség" required>
     <select id="unit" aria-label="Egység"><option>db</option><option>kg</option><option>g</option><option>l</option><option>csomag</option></select>
     <select id="cat" aria-label="Kategória"></select>
     <input id="price" type="number" min="0" placeholder="Várható ár összesen (Ft)">
+    <span class="wide" id="calc"></span>
     <button class="main wide" id="addBtn"></button>
   </form>
   <div id="list"></div>
@@ -82,6 +86,13 @@ body:not(.shopping) #nav{display:none}#when{margin-top:16px}#when input[type=che
   <div id="history"></div>
 </div>
 </main>
+<dialog id="dlg"><form id="eform">
+  <input id="ename" aria-label="Termék neve" required>
+  <input id="eqty" type="number" min="0.1" step="any" aria-label="Mennyiség" required>
+  <select id="eunit" aria-label="Egység"></select><select id="ecat" aria-label="Kategória"></select>
+  <label>Egységár (Ft, grammnál kg-ár)<input id="eprice" type="number" min="0" step="any" inputmode="decimal"></label>
+  <div class="row between"><button type="button" id="cancel">Mégse</button><button class="main">Mentés</button></div>
+</form></dialog>
 
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js";
@@ -109,6 +120,9 @@ const STORES=["Lidl","Aldi","Tesco","Auchan","Korpusz","Erősék","DM","Rossmann
 const buyCol=d=>collection(db,"weeks",keyOf(d),"purchases");
 const storesDoc=()=>doc(db,"settings","stores");
 const cost=i=>i.paid??i.price;
+const factor=u=>u==="g"?0.001:1;
+const line=(unitPrice,qty,u)=>Math.round(unitPrice*qty*factor(u));
+const unitOf=(total,i)=>Math.round(total/(i.qty*factor(i.unit))*100)/100;
 const GROUPS={
   "FMCG":["Zöldség, gyümölcs","Tejtermék, tojás","Hús, felvágott","Pékáru","Friss áru","Száraz áru","Alapélelmiszer","Édesség","Ital"],
   "Vegyi áru":["Kozmetikum","Tisztítószerek","Papír és higiéniai termékek"],
@@ -170,7 +184,7 @@ function render(){
   $("title").textContent=shop?"Vásárlás a boltban":"Bevásárlólista";
   $("addTitle").textContent=shop?"Nincs a listán? Tedd a kosárba":"Új termék a listára";
   $("addBtn").textContent=shop?"Kosárba teszem":"Hozzáadás a listához";
-  $("price").placeholder=shop?"Fizetett ár összesen (Ft)":"Várható ár összesen (Ft)";
+  hint();
   $("price").required=shop;
   $("history").hidden=!shop;
   if(shop)$("when").before($("add")); else $("list").before($("add"));
@@ -182,7 +196,8 @@ function render(){
     const li=document.querySelector(`li[data-id="${i.id}"]`);
     li.className=i.done?"done":""; li.querySelector("[type=checkbox]").checked=i.done;
     const paid=li.querySelector(".paid");
-    if(paid&&paid!==document.activeElement)paid.value=i.paid??"";
+    if(paid&&paid!==document.activeElement)paid.value=i.paid==null?"":unitOf(i.paid,i);
+    li.querySelector("small").textContent=`${i.qty.toLocaleString("hu-HU")} ${i.unit}, ${i.extra?"listán kívüli, ":""}összesen ${ft(shop?cost(i):i.price)}`;
   }
 }
 
@@ -201,15 +216,16 @@ function build(open){
       li.append(box,span);
       if(shop){
         const p=el("input"); p.className="paid"; p.type="number"; p.min=0; p.inputMode="numeric";
-        p.placeholder=i.price+" Ft"; p.setAttribute("aria-label",i.name+" fizetett ára");
-        p.oninput=()=>updateDoc(ref,{paid:p.value===""?null:+p.value}).catch(fail);
+        p.step="any"; p.placeholder=unitOf(i.price,i)+" Ft/"+(i.unit==="g"?"kg":i.unit); p.setAttribute("aria-label",i.name+" egységára");
+        p.oninput=()=>updateDoc(ref,{paid:p.value===""?null:line(+p.value,i.qty,i.unit)}).catch(fail);
         li.append(p);
       }else{
         const del=el("button","Törlés");
         del.onclick=()=>{if(confirm(`Törlöd ezt: ${i.name}?`))deleteDoc(ref).catch(fail)};
         li.append(del);
       }
-      ul.append(li);
+      const ed=el("button","✎"); ed.setAttribute("aria-label",i.name+" szerkesztése"); ed.onclick=()=>edit(i.id);
+      li.append(ed); ul.append(li);
     }
     if(groupOf(cat)!==group){group=groupOf(cat); list.append(el("h3",group))}
     list.append(el("h2",cat),ul);
@@ -279,6 +295,58 @@ $("period").onchange=()=>{offset=0;stats()};
 $("by").onchange=stats;
 $("sprev").onclick=()=>{offset--;stats()};
 $("snext").onclick=()=>{offset++;stats()};
+function hint(){
+  const u=$("unit").value;
+  $("price").placeholder=`${shop?"Fizetett":"Várható"} egységár (Ft/${u==="g"?"kg":u})`;
+  $("price").step="any";
+  $("calc").textContent=$("price").value?"Összesen: "+ft(line(+$("price").value,+$("qty").value,u)):"";
+}
+for(const id of ["qty","unit","price"])$(id).oninput=hint;
+
+// Korábban bevitt termékek: a legutóbbi adatokkal
+function products(){
+  const map=new Map();
+  for(const x of [...[...all].sort((a,b)=>a.at-b.at).flatMap(p=>p.items),...items]) map.set(x.name.trim().toLocaleLowerCase("hu"),x);
+  return [...map.values()].sort((a,b)=>a.name.localeCompare(b.name,"hu"));
+}
+function suggest(){
+  const q=$("name").value.trim().toLocaleLowerCase("hu");
+  const found=products().filter(x=>x.name.toLocaleLowerCase("hu").includes(q));
+  $("sugg").replaceChildren(...found.map(x=>{
+    const b=el("button",x.name); b.type="button";
+    b.onmousedown=e=>e.preventDefault();
+    b.onclick=()=>{
+      $("name").value=x.name; $("cat").value=x.cat; $("unit").value=x.unit; $("qty").value=x.qty;
+      const t=cost(x); $("price").value=t?unitOf(t,x):"";
+      $("sugg").hidden=true; hint();
+    };
+    return b;
+  }));
+  $("sugg").hidden=!found.length;
+}
+$("name").onfocus=$("name").oninput=suggest;
+$("name").onblur=()=>setTimeout(()=>$("sugg").hidden=true,200);
+
+$("eunit").innerHTML=$("unit").innerHTML; $("ecat").innerHTML=$("cat").innerHTML;
+let editing;
+function edit(id){
+  const i=items.find(x=>x.id===id); editing={...i,shop};
+  $("ename").value=i.name; $("eqty").value=i.qty; $("eunit").value=i.unit;
+  $("ecat").value=CATS.includes(i.cat)?i.cat:"Egyéb";
+  const t=shop?i.paid:i.price; $("eprice").value=t?unitOf(t,i):"";
+  $("dlg").showModal();
+}
+$("cancel").onclick=()=>$("dlg").close();
+$("eform").onsubmit=e=>{
+  e.preventDefault();
+  const i=editing, qty=+$("eqty").value, unit=$("eunit").value, v=$("eprice").value;
+  const typed=v===""?null:line(+v,qty,unit);
+  const scale=t=>line(unitOf(t,i),qty,unit);
+  updateDoc(doc(itemCol(),i.id),{name:$("ename").value.trim()||i.name,qty,unit,cat:$("ecat").value,
+    price:i.shop?scale(i.price):typed??0,
+    paid:i.shop?typed:i.paid==null?null:scale(i.paid)}).catch(fail);
+  $("dlg").close();
+};
 $("start").onclick=()=>{tabs(false);shop=true;render()};
 $("tabList").onclick=()=>{
   tabs(false); shop=false;
@@ -317,8 +385,9 @@ $("close").onclick=()=>{
 $("add").onsubmit=e=>{
   e.preventDefault();
   const name=$("name").value.trim(); if(!name)return;
-  addDoc(itemCol(),{name,qty:+$("qty").value,unit:$("unit").value,cat:$("cat").value,price:+$("price").value,done:shop,...(shop?{paid:+$("price").value,extra:true}:{}),by:auth.currentUser.uid}).catch(fail);
-  $("name").value=$("price").value=""; $("qty").value=1; $("name").focus();
+  const total=line(+$("price").value,+$("qty").value,$("unit").value);
+  addDoc(itemCol(),{name,qty:+$("qty").value,unit:$("unit").value,cat:$("cat").value,price:total,done:shop,...(shop?{paid:total,extra:true}:{}),by:auth.currentUser.uid}).catch(fail);
+  $("name").value=$("price").value=""; $("qty").value=1; $("name").blur(); $("sugg").hidden=true; hint();
 };
 $("edit").onclick=()=>{$("bform").hidden=!$("bform").hidden;$("bval").value=budget};
 $("bform").onsubmit=e=>{
