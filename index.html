@@ -21,7 +21,7 @@ li{display:flex;gap:10px;align-items:center;padding:8px 4px;border-bottom:1px so
 li span{flex:1}li small{display:block;color:var(--mut)}li input{width:22px;height:22px;accent-color:var(--g)}
 .done span{text-decoration:line-through;color:var(--mut)}
 .wide2{width:100%;margin-top:10px}li .paid{width:100px;height:auto}
-#tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+#tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
 #tabs [aria-pressed=true]{background:var(--g);color:var(--on);border-color:var(--g);font-weight:600}
 .shopping{--bg:#29213a}.shopping #list li{background:var(--card);border:1px solid var(--line);border-radius:10px;margin-top:8px;padding:10px}
 .shopping #add{margin-top:20px;padding:12px;background:var(--card);border:2px dashed var(--g);border-radius:12px}
@@ -31,6 +31,9 @@ h1{color:var(--num)}body:not(.statsmode) #stats{display:none}.statsmode #app>:no
 body:not(.shopping) #nav{display:none}#when{margin-top:16px}#when input[type=checkbox]{width:22px;height:22px;vertical-align:middle;accent-color:var(--g)}
 #sugg{max-height:220px;overflow:auto}#sugg button{display:block;width:100%;text-align:left}
 dialog{background:var(--card);color:var(--ink);border:1px solid var(--g);border-radius:12px;width:min(94vw,420px)}dialog::backdrop{background:#0009}dialog input,dialog select{width:100%;margin-bottom:8px}
+#tabs button{padding:10px 2px;font-size:.9rem}
+body:not(.datamode) #data{display:none}.datamode #app>:not(#tabs):not(#data){display:none!important}
+#filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}#filters .wide{grid-column:1/-1}#filters label{display:grid;min-width:0}
 #msg{color:var(--red)}[hidden]{display:none!important}
 </style>
 </head>
@@ -49,7 +52,17 @@ dialog{background:var(--card);color:var(--ink);border:1px solid var(--g);border-
   <div id="nav" class="row between" style="margin-top:12px">
     <button id="prev" aria-label="Előző hét">‹</button><b id="week"></b><button id="next" aria-label="Következő hét">›</button>
   </div>
-  <div id="tabs"><button id="tabList">Lista</button><button id="start">Vásárlás</button><button id="tabStats">Statisztika</button></div>
+  <div id="tabs"><button id="tabList">Lista</button><button id="start">Vásárlás</button><button id="tabStats">Statisztika</button><button id="tabData">Adatok</button></div>
+  <div id="data">
+    <div id="filters">
+      <input class="wide" id="fq" type="search" placeholder="Keresés a termék nevében">
+      <select id="fstore" aria-label="Bolt"></select><select id="fcat" aria-label="Kategória"></select>
+      <select id="fstate" aria-label="Állapot"><option value="">Minden tétel</option><option value="b">Megvett</option><option value="l">Listán lévő</option></select>
+      <button id="fclear">Szűrők törlése</button>
+      <label>Ettől<input type="date" id="ffrom"></label><label>Eddig<input type="date" id="fto"></label>
+    </div>
+    <p id="dtotal"></p><ul id="dlist"></ul>
+  </div>
   <div id="stats">
     <select id="period" aria-label="Időszak"><option value="w">Heti</option><option value="m" selected>Havi</option><option value="y">Éves</option></select>
     <div class="row between" style="margin-top:12px"><button id="sprev" aria-label="Előző időszak">‹</button><b id="slabel"></b><button id="snext" aria-label="Következő időszak">›</button></div>
@@ -180,7 +193,7 @@ function render(){
   $("spent").textContent="Ezen a héten eddig elköltve: "+ft(spent);
   $("shop").hidden=$("close").hidden=$("when").hidden=!shop; $("add").hidden=false;
   document.body.classList.toggle("shopping",shop);
-  $("tabList").setAttribute("aria-pressed",!shop); $("start").setAttribute("aria-pressed",shop);
+  $("tabList").setAttribute("aria-pressed",!shop&&!document.body.matches(".statsmode,.datamode")); $("start").setAttribute("aria-pressed",shop);
   $("title").textContent=shop?"Vásárlás a boltban":"Bevásárlólista";
   $("addTitle").textContent=shop?"Nincs a listán? Tedd a kosárba":"Új termék a listára";
   $("addBtn").textContent=shop?"Kosárba teszem":"Hozzáadás a listához";
@@ -189,6 +202,7 @@ function render(){
   $("history").hidden=!shop;
   if(shop)$("when").before($("add")); else $("list").before($("add"));
   history();
+  if(document.body.classList.contains("datamode"))draw();
   // Csak akkor építjük újra a listát, ha változott a szerkezete, így gépelés közben nem tűnik el a mező.
   const next=JSON.stringify([shop,open.map(i=>[i.id,i.name,i.cat,i.qty,i.unit,i.price])]);
   if(next!==shape){shape=next; build(open)}
@@ -284,6 +298,7 @@ function stats(){
   }));
 }
 function tabs(on){
+  document.body.classList.remove("datamode"); $("tabData").setAttribute("aria-pressed",false);
   document.body.classList.toggle("statsmode",on);
   $("tabStats").setAttribute("aria-pressed",on);
 }
@@ -347,6 +362,42 @@ $("eform").onsubmit=e=>{
     paid:i.shop?typed:i.paid==null?null:scale(i.paid)}).catch(fail);
   $("dlg").close();
 };
+function options(id,label,values){
+  const v=$(id).value;
+  $(id).replaceChildren(new Option(label,""),...[...new Set(values)].sort((a,b)=>a.localeCompare(b,"hu")).map(x=>new Option(x,x)));
+  $(id).value=v;
+}
+function draw(){
+  const rows=[
+    ...items.filter(i=>!i.bought).map(i=>({...i,total:i.price})),
+    ...[...all].sort((a,b)=>b.at-a.at).flatMap(p=>p.items.map(x=>({...x,total:x.paid,store:p.store,pay:p.pay,at:p.at})))
+  ];
+  options("fstore","Minden bolt",rows.flatMap(r=>r.store?[r.store]:[]));
+  options("fcat","Minden kategória",rows.map(r=>r.cat));
+  const q=$("fq").value.trim().toLocaleLowerCase("hu"), st=$("fstate").value;
+  const from=$("ffrom").value, to=$("fto").value;
+  const found=rows.filter(r=>{
+    const day=r.at?new Date(r.at).toLocaleDateString("sv-SE"):"";
+    return r.name.toLocaleLowerCase("hu").includes(q)
+      &&(!$("fstore").value||r.store===$("fstore").value)
+      &&(!$("fcat").value||r.cat===$("fcat").value)
+      &&(!st||(st==="b")===!!r.at)
+      &&(!from||day>=from&&day!=="")&&(!to||day!==""&&day<=to);
+  });
+  $("dtotal").textContent=`${found.length} tétel, összesen ${ft(found.reduce((a,r)=>a+r.total,0))}${found.length>300?" (az első 300 látszik)":""}`;
+  $("dlist").replaceChildren(...found.slice(0,300).map(r=>{
+    const li=el("li"), span=el("span",r.name);
+    span.append(el("small",`${r.qty.toLocaleString("hu-HU")} ${r.unit} × ${ft(unitOf(r.total,r))}${r.unit==="g"?"/kg":""}, ${r.cat}`),
+      el("small",r.at?`${new Date(r.at).toLocaleDateString("hu-HU")}, ${r.store}, ${r.pay}`:"A listán"));
+    li.append(span,el("b",ft(r.total))); return li;
+  }));
+}
+$("tabData").onclick=()=>{
+  shop=false; tabs(false); document.body.classList.add("datamode"); render();
+  $("tabData").setAttribute("aria-pressed",true);
+};
+for(const id of ["fq","fstore","fcat","fstate","ffrom","fto"])$(id).oninput=draw;
+$("fclear").onclick=()=>{for(const id of ["fq","fstore","fcat","fstate","ffrom","fto"])$(id).value="";draw()};
 $("start").onclick=()=>{tabs(false);shop=true;render()};
 $("tabList").onclick=()=>{
   tabs(false); shop=false;
